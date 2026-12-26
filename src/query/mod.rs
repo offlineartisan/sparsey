@@ -16,9 +16,9 @@ pub use self::query_part::*;
 #[cfg(feature = "parallel")]
 pub use self::par_iter::*;
 
+use crate::World;
 use crate::component::QueryGroupInfo;
 use crate::entity::Entity;
-use crate::World;
 use core::mem::MaybeUninit;
 use core::ops::Range;
 use core::ptr;
@@ -68,7 +68,7 @@ pub unsafe trait Query {
     /// Splits the view into its entities and sparse vecs.
     #[must_use]
     fn split_filter_parts<'a>(view: &'a Self::View<'_>)
-        -> (Option<&'a [Entity]>, Self::Sparse<'a>);
+    -> (Option<&'a [Entity]>, Self::Sparse<'a>);
 
     /// Splits the view into its entities, sparse vecs and data.
     #[must_use]
@@ -80,9 +80,48 @@ pub unsafe trait Query {
     #[must_use]
     fn split_dense_parts<'a>(view: &'a Self::View<'_>) -> (Option<&'a [Entity]>, Self::Data<'a>);
 
+    /// Splits the view into its entities and sparse vecs, returning the index
+    /// of the part that supplied the shortest entity slice.
+    #[inline]
+    #[must_use]
+    fn split_filter_parts_with_driver<'a>(
+        view: &'a Self::View<'_>,
+    ) -> (Option<(&'a [Entity], usize)>, Self::Sparse<'a>) {
+        let (entities, sparse) = Self::split_filter_parts(view);
+        (entities.map(|e| (e, usize::MAX)), sparse)
+    }
+
+    /// Splits the view into its entities, sparse vecs and data, returning the
+    /// index of the part that supplied the shortest entity slice.
+    #[inline]
+    #[must_use]
+    fn split_sparse_parts_with_driver<'a>(
+        view: &'a Self::View<'_>,
+    ) -> (
+        Option<(&'a [Entity], usize)>,
+        Self::Sparse<'a>,
+        Self::Data<'a>,
+    ) {
+        let (entities, sparse, data) = Self::split_sparse_parts(view);
+        (entities.map(|e| (e, usize::MAX)), sparse, data)
+    }
+
     /// Returns whether the sparse index is present in all sparse vecs.
     #[must_use]
     fn contains_all_raw(sparse: Self::Sparse<'_>, sparse_index: usize) -> bool;
+
+    /// Returns whether the sparse index is present in all sparse vecs, skipping
+    /// the part at `skip_idx` when it supplied the driving entity slice.
+    #[inline]
+    #[must_use]
+    fn contains_all_raw_skip(
+        sparse: Self::Sparse<'_>,
+        sparse_index: usize,
+        skip_idx: usize,
+    ) -> bool {
+        let _ = skip_idx;
+        Self::contains_all_raw(sparse, sparse_index)
+    }
 
     /// Returns whether the sparse index is present in none of the sparse vecs.
     #[must_use]
@@ -95,6 +134,21 @@ pub unsafe trait Query {
         data: Self::Data<'a>,
         entity: Entity,
     ) -> Option<Self::Item<'a>>;
+
+    /// Returns the item mapped to `entity`, reusing `dense_index` for the part
+    /// at `driver_idx` when it supplied the driving entity slice.
+    #[inline]
+    #[must_use]
+    unsafe fn get_sparse_raw_with_driver<'a>(
+        sparse: Self::Sparse<'a>,
+        data: Self::Data<'a>,
+        dense_index: usize,
+        entity: Entity,
+        driver_idx: usize,
+    ) -> Option<Self::Item<'a>> {
+        let _ = (dense_index, driver_idx);
+        unsafe { Self::get_sparse_raw(sparse, data, entity) }
+    }
 
     /// Returns the item mapped to `index` or `entity`.
     #[must_use]
@@ -248,25 +302,75 @@ where
         <Q as QueryPart>::split_dense_parts(view)
     }
 
+    #[inline]
+    fn split_filter_parts_with_driver<'a>(
+        view: &'a Self::View<'_>,
+    ) -> (Option<(&'a [Entity], usize)>, Self::Sparse<'a>) {
+        let (entities, sparse) = <Q as QueryPart>::split_filter_parts(view);
+        (entities.map(|e| (e, 0)), sparse)
+    }
+
+    #[inline]
+    fn split_sparse_parts_with_driver<'a>(
+        view: &'a Self::View<'_>,
+    ) -> (
+        Option<(&'a [Entity], usize)>,
+        Self::Sparse<'a>,
+        Self::Data<'a>,
+    ) {
+        let (entities, sparse, data) = <Q as QueryPart>::split_sparse_parts(view);
+        (entities.map(|e| (e, 0)), sparse, data)
+    }
+
+    #[inline]
     fn contains_all_raw(sparse: Self::Sparse<'_>, sparse_index: usize) -> bool {
         <Q as QueryPart>::contains_raw(sparse, sparse_index)
     }
 
+    #[inline]
+    fn contains_all_raw_skip(
+        sparse: Self::Sparse<'_>,
+        sparse_index: usize,
+        skip_idx: usize,
+    ) -> bool {
+        skip_idx == 0 || <Q as QueryPart>::contains_raw(sparse, sparse_index)
+    }
+
+    #[inline]
     fn contains_none_raw(sparse: Self::Sparse<'_>, sparse_index: usize) -> bool {
         !<Q as QueryPart>::contains_raw(sparse, sparse_index)
     }
 
+    #[inline]
     unsafe fn get_sparse_raw<'a>(
         sparse: Self::Sparse<'_>,
         data: Self::Data<'a>,
         entity: Entity,
     ) -> Option<Self::Item<'a>> {
         let key = <Q as QueryPart>::get_sparse_key_raw(sparse, entity)?;
-        Some(<Q as QueryPart>::get_sparse_raw(data, key))
+        Some(unsafe { <Q as QueryPart>::get_sparse_raw(data, key) })
     }
 
+    #[inline]
+    unsafe fn get_sparse_raw_with_driver<'a>(
+        sparse: Self::Sparse<'a>,
+        data: Self::Data<'a>,
+        dense_index: usize,
+        entity: Entity,
+        driver_idx: usize,
+    ) -> Option<Self::Item<'a>> {
+        let key = <Q as QueryPart>::get_sparse_key_raw_with_driver(
+            sparse,
+            dense_index,
+            entity,
+            driver_idx == 0,
+        )?;
+        Some(unsafe { <Q as QueryPart>::get_sparse_raw(data, key) })
+    }
+
+    #[inline]
     unsafe fn get_dense_raw(data: Self::Data<'_>, index: usize, entity: Entity) -> Self::Item<'_> {
-        <Q as QueryPart>::get_dense_raw(data, index, entity)
+        unsafe { <Q as QueryPart>::get_dense_raw(data, index, entity) }
     }
 
     unsafe fn slice_raw<'a>(
@@ -402,29 +506,115 @@ macro_rules! impl_query {
                 (entities, data)
             }
 
+            fn split_filter_parts_with_driver<'a>(
+                view: &'a Self::View<'_>,
+            ) -> (Option<(&'a [Entity], usize)>, Self::Sparse<'a>) {
+                let mut entities = Option::<(&[Entity], usize)>::None;
+
+                let sparse = ($({
+                    let (view_entities, sparse) = $Ty::split_filter_parts(&view.$idx);
+
+                    if let Some(view_entities) = view_entities {
+                        if let Some((old_entities, _)) = entities {
+                            if view_entities.len() < old_entities.len() {
+                                entities = Some((view_entities, $idx));
+                            }
+                        } else {
+                            entities = Some((view_entities, $idx));
+                        }
+                    }
+
+                    sparse
+                },)+);
+
+                (entities, sparse)
+            }
+
+            fn split_sparse_parts_with_driver<'a>(
+                view: &'a Self::View<'_>,
+            ) -> (Option<(&'a [Entity], usize)>, Self::Sparse<'a>, Self::Data<'a>) {
+                let mut entities = Option::<(&[Entity], usize)>::None;
+                let mut sparse: MaybeUninit<Self::Sparse<'a>> = MaybeUninit::uninit();
+                let mut data: MaybeUninit<Self::Data<'a>> = MaybeUninit::uninit();
+
+                $({
+                    let (view_entities, view_sparse, view_data)
+                        = $Ty::split_sparse_parts(&view.$idx);
+
+                    if let Some(view_entities) = view_entities {
+                        if let Some((old_entities, _)) = entities {
+                            if view_entities.len() < old_entities.len() {
+                                entities = Some((view_entities, $idx));
+                            }
+                        } else {
+                            entities = Some((view_entities, $idx));
+                        }
+                    }
+
+                    unsafe {
+                        ptr::addr_of_mut!((*sparse.as_mut_ptr()).$idx).write(view_sparse);
+                        ptr::addr_of_mut!((*data.as_mut_ptr()).$idx).write(view_data);
+                    }
+                })+;
+
+                unsafe {
+                    (entities, sparse.assume_init(), data.assume_init())
+                }
+            }
+
+            #[inline]
             fn contains_all_raw(sparse: Self::Sparse<'_>, sparse_index: usize) -> bool {
                 $($Ty::contains_raw(sparse.$idx, sparse_index))&&+
             }
 
+            #[inline]
+            fn contains_all_raw_skip(
+                sparse: Self::Sparse<'_>,
+                sparse_index: usize,
+                skip_idx: usize,
+            ) -> bool {
+                $((skip_idx == $idx || $Ty::contains_raw(sparse.$idx, sparse_index)))&&+
+            }
+
+            #[inline]
             fn contains_none_raw(sparse: Self::Sparse<'_>, sparse_index: usize) -> bool {
                 $(!$Ty::contains_raw(sparse.$idx, sparse_index))&&+
             }
 
+            #[inline]
             unsafe fn get_sparse_raw<'a>(
                 sparse: Self::Sparse<'a>,
                 data: Self::Data<'a>,
                 entity: Entity,
             ) -> Option<Self::Item<'a>> {
                 let key = ($($Ty::get_sparse_key_raw(sparse.$idx, entity)?,)+);
-                Some(($($Ty::get_sparse_raw(data.$idx, key.$idx),)+))
+                Some(unsafe { ($($Ty::get_sparse_raw(data.$idx, key.$idx),)+) })
             }
 
+            #[inline]
+            unsafe fn get_sparse_raw_with_driver<'a>(
+                sparse: Self::Sparse<'a>,
+                data: Self::Data<'a>,
+                dense_index: usize,
+                entity: Entity,
+                driver_idx: usize,
+            ) -> Option<Self::Item<'a>> {
+                let key = ($($Ty::get_sparse_key_raw_with_driver(
+                    sparse.$idx,
+                    dense_index,
+                    entity,
+                    driver_idx == $idx,
+                )?,)+);
+                Some(unsafe { ($($Ty::get_sparse_raw(data.$idx, key.$idx),)+) })
+            }
+
+            #[inline]
             unsafe fn get_dense_raw(
                 data: Self::Data<'_>,
                 index: usize,
                 entity: Entity,
             ) -> Self::Item<'_> {
-                ($($Ty::get_dense_raw(data.$idx, index, entity),)+)
+                unsafe { ($($Ty::get_dense_raw(data.$idx, index, entity),)+) }
             }
 
             unsafe fn slice_raw<'a>(

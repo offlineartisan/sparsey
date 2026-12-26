@@ -1,6 +1,6 @@
+use crate::World;
 use crate::component::{Component, View, ViewGroupInfo, ViewMut};
 use crate::entity::{Entity, SparseVec};
-use crate::World;
 use core::ops::Range;
 use core::ptr::NonNull;
 use core::slice;
@@ -53,7 +53,7 @@ pub unsafe trait QueryPart {
     /// Splits the view into its entities and sparse vecs.
     #[must_use]
     fn split_filter_parts<'a>(view: &'a Self::View<'_>)
-        -> (Option<&'a [Entity]>, Self::Sparse<'a>);
+    -> (Option<&'a [Entity]>, Self::Sparse<'a>);
 
     /// Splits the view into its entities, sparse vecs and data.
     #[must_use]
@@ -72,6 +72,20 @@ pub unsafe trait QueryPart {
     /// Returns the sparse key extracted from the sparse vecs.
     #[must_use]
     fn get_sparse_key_raw(sparse: Self::Sparse<'_>, entity: Entity) -> Option<Self::SparseKey>;
+
+    /// Returns the sparse key extracted from the sparse vecs, reusing
+    /// `dense_index` directly when `is_driver` is true.
+    #[inline]
+    #[must_use]
+    fn get_sparse_key_raw_with_driver(
+        sparse: Self::Sparse<'_>,
+        dense_index: usize,
+        entity: Entity,
+        is_driver: bool,
+    ) -> Option<Self::SparseKey> {
+        let _ = (dense_index, is_driver);
+        Self::get_sparse_key_raw(sparse, entity)
+    }
 
     /// Returns the sparse data that can be accessed with the dense key.
     #[must_use]
@@ -236,20 +250,38 @@ where
         (Some(view.entities()), view.as_non_null_ptr())
     }
 
+    #[inline]
     fn contains_raw(sparse: Self::Sparse<'_>, sparse_index: usize) -> bool {
         sparse.contains_sparse(sparse_index)
     }
 
+    #[inline]
     fn get_sparse_key_raw<'a>(sparse: Self::Sparse<'_>, entity: Entity) -> Option<Self::SparseKey> {
         Some(sparse.get_sparse(entity.sparse())? as usize)
     }
 
-    unsafe fn get_sparse_raw(data: Self::Data<'_>, key: Self::SparseKey) -> Self::Item<'_> {
-        data.add(key).as_ref()
+    #[inline]
+    fn get_sparse_key_raw_with_driver(
+        sparse: Self::Sparse<'_>,
+        dense_index: usize,
+        entity: Entity,
+        is_driver: bool,
+    ) -> Option<Self::SparseKey> {
+        if is_driver {
+            Some(dense_index)
+        } else {
+            Some(sparse.get_sparse(entity.sparse())? as usize)
+        }
     }
 
+    #[inline]
+    unsafe fn get_sparse_raw(data: Self::Data<'_>, key: Self::SparseKey) -> Self::Item<'_> {
+        unsafe { data.add(key).as_ref() }
+    }
+
+    #[inline]
     unsafe fn get_dense_raw(ptr: Self::Data<'_>, index: usize, _entity: Entity) -> Self::Item<'_> {
-        ptr.add(index).as_ref()
+        unsafe { ptr.add(index).as_ref() }
     }
 
     unsafe fn slice_raw<'a>(
@@ -315,20 +347,38 @@ where
         (Some(view.entities()), view.as_non_null_ptr())
     }
 
+    #[inline]
     fn contains_raw(sparse: Self::Sparse<'_>, sparse_index: usize) -> bool {
         sparse.contains_sparse(sparse_index)
     }
 
+    #[inline]
     fn get_sparse_key_raw(sparse: Self::Sparse<'_>, entity: Entity) -> Option<Self::SparseKey> {
         Some(sparse.get_sparse(entity.sparse())? as usize)
     }
 
-    unsafe fn get_sparse_raw(data: Self::Data<'_>, key: Self::SparseKey) -> Self::Item<'_> {
-        data.add(key).as_mut()
+    #[inline]
+    fn get_sparse_key_raw_with_driver(
+        sparse: Self::Sparse<'_>,
+        dense_index: usize,
+        entity: Entity,
+        is_driver: bool,
+    ) -> Option<Self::SparseKey> {
+        if is_driver {
+            Some(dense_index)
+        } else {
+            Some(sparse.get_sparse(entity.sparse())? as usize)
+        }
     }
 
+    #[inline]
+    unsafe fn get_sparse_raw(data: Self::Data<'_>, key: Self::SparseKey) -> Self::Item<'_> {
+        unsafe { data.add(key).as_mut() }
+    }
+
+    #[inline]
     unsafe fn get_dense_raw(ptr: Self::Data<'_>, index: usize, _entity: Entity) -> Self::Item<'_> {
-        ptr.add(index).as_mut()
+        unsafe { ptr.add(index).as_mut() }
     }
 
     unsafe fn slice_raw<'a>(

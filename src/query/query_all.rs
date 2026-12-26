@@ -1,5 +1,5 @@
-use crate::query::{DenseIter, Iter, Query, QueryGroupInfo, SparseIter};
 use crate::World;
+use crate::query::{DenseIter, Iter, Query, QueryGroupInfo, SparseIter};
 use core::ops::Range;
 
 #[cfg(feature = "parallel")]
@@ -106,25 +106,30 @@ where
             let entities = get_entities.or(include_entities).unwrap();
             unsafe { Iter::Dense(DenseIter::new(range, entities, get_data)) }
         } else {
-            let (get_entities, get_sparse, get_data) = G::split_sparse_parts(&self.get);
-            let (include_entities, include_sparse) = I::split_filter_parts(&self.include);
+            let (get_entities, get_sparse, get_data) = G::split_sparse_parts_with_driver(&self.get);
+            let (include_entities, include_sparse) =
+                I::split_filter_parts_with_driver(&self.include);
             let (_, exclude_sparse) = E::split_filter_parts(&self.exclude);
 
-            let entities = match (get_entities, include_entities) {
-                (Some(get_entities), Some(include_entities)) => {
+            let (entities, get_driver, include_driver) = match (get_entities, include_entities) {
+                (Some((get_entities, get_idx)), Some((include_entities, include_idx))) => {
                     if get_entities.len() <= include_entities.len() {
-                        get_entities
+                        (get_entities, get_idx, usize::MAX)
                     } else {
-                        include_entities
+                        (include_entities, usize::MAX, include_idx)
                     }
                 }
-                (Some(get_entities), None) => get_entities,
-                (None, Some(include_entities)) => include_entities,
-                (None, None) => &[],
+                (Some((get_entities, get_idx)), None) => (get_entities, get_idx, usize::MAX),
+                (None, Some((include_entities, include_idx))) => {
+                    (include_entities, usize::MAX, include_idx)
+                }
+                (None, None) => (&[][..], usize::MAX, usize::MAX),
             };
 
             Iter::Sparse(SparseIter::new(
                 entities,
+                get_driver,
+                include_driver,
                 exclude_sparse,
                 include_sparse,
                 get_sparse,
@@ -150,25 +155,30 @@ where
             let entities = get_entities.or(include_entities).unwrap();
             unsafe { ParIter::Dense(DenseParIter::new(range, entities, get_data)) }
         } else {
-            let (get_entities, get_sparse, get_data) = G::split_sparse_parts(&self.get);
-            let (include_entities, include_sparse) = I::split_filter_parts(&self.include);
+            let (get_entities, get_sparse, get_data) = G::split_sparse_parts_with_driver(&self.get);
+            let (include_entities, include_sparse) =
+                I::split_filter_parts_with_driver(&self.include);
             let (_, exclude_sparse) = E::split_filter_parts(&self.exclude);
 
-            let entities = match (get_entities, include_entities) {
-                (Some(get_entities), Some(include_entities)) => {
+            let (entities, get_driver, include_driver) = match (get_entities, include_entities) {
+                (Some((get_entities, get_idx)), Some((include_entities, include_idx))) => {
                     if get_entities.len() <= include_entities.len() {
-                        get_entities
+                        (get_entities, get_idx, usize::MAX)
                     } else {
-                        include_entities
+                        (include_entities, usize::MAX, include_idx)
                     }
                 }
-                (Some(get_entities), None) => get_entities,
-                (None, Some(include_entities)) => include_entities,
-                (None, None) => &[],
+                (Some((get_entities, get_idx)), None) => (get_entities, get_idx, usize::MAX),
+                (None, Some((include_entities, include_idx))) => {
+                    (include_entities, usize::MAX, include_idx)
+                }
+                (None, None) => (&[][..], usize::MAX, usize::MAX),
             };
 
             ParIter::Sparse(SparseParIter::new(
                 entities,
+                get_driver,
+                include_driver,
                 exclude_sparse,
                 include_sparse,
                 get_sparse,

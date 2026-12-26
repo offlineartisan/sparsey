@@ -1,7 +1,7 @@
 use crate::entity::Entity;
 use crate::query::Query;
 use rayon::iter::plumbing::UnindexedConsumer;
-use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
 
 /// Sparse parallel iterator over all items that match a query.
 #[must_use]
@@ -12,6 +12,8 @@ where
     E: Query,
 {
     entities: &'a [Entity],
+    get_driver: usize,
+    include_driver: usize,
     exclude_sparse: E::Sparse<'a>,
     include_sparse: I::Sparse<'a>,
     get_sparse: G::Sparse<'a>,
@@ -26,6 +28,8 @@ where
 {
     pub(crate) fn new(
         entities: &'a [Entity],
+        get_driver: usize,
+        include_driver: usize,
         exclude_sparse: E::Sparse<'a>,
         include_sparse: I::Sparse<'a>,
         get_sparse: G::Sparse<'a>,
@@ -33,6 +37,8 @@ where
     ) -> Self {
         Self {
             entities,
+            get_driver,
+            include_driver,
             exclude_sparse,
             include_sparse,
             get_sparse,
@@ -40,19 +46,28 @@ where
         }
     }
 
+    #[inline]
     #[must_use]
-    unsafe fn get(&self, entity: Entity) -> Option<G::Item<'a>> {
+    unsafe fn get(&self, dense_index: usize, entity: Entity) -> Option<G::Item<'a>> {
         let sparse = entity.sparse();
 
         if !E::contains_none_raw(self.exclude_sparse, sparse) {
             return None;
         }
 
-        if !I::contains_all_raw(self.include_sparse, sparse) {
+        if !I::contains_all_raw_skip(self.include_sparse, sparse, self.include_driver) {
             return None;
         }
 
-        unsafe { G::get_sparse_raw(self.get_sparse, self.get_data, entity) }
+        unsafe {
+            G::get_sparse_raw_with_driver(
+                self.get_sparse,
+                self.get_data,
+                dense_index,
+                entity,
+                self.get_driver,
+            )
+        }
     }
 }
 
@@ -88,7 +103,8 @@ where
     {
         self.entities
             .par_iter()
-            .flat_map(|&entity| unsafe { self.get(entity) })
+            .enumerate()
+            .filter_map(|(dense_index, &entity)| unsafe { self.get(dense_index, entity) })
             .drive_unindexed(consumer)
     }
 }
